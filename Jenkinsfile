@@ -8,6 +8,10 @@ pipeline {
 
     environment {
         IMAGE_NAME = 'shopcart'
+        AWS_REGION = 'ap-south-1'
+        AWS_ACCOUNT_ID = '913427211828'
+        ECR_REPOSITORY = 'shopcart1'
+        ECR_REGISTRY = '913427211828.dkr.ecr.ap-south-1.amazonaws.com'
     }
 
     stages {
@@ -56,16 +60,42 @@ pipeline {
         }
 
         stage('Verify AWS Access') {
-    steps {
-        bat 'aws --version'
-        bat 'aws sts get-caller-identity'
-    }
-}
+            steps {
+                bat 'aws --version'
+                bat 'aws sts get-caller-identity'
+            }
+        }
+
+        stage('ECR Login') {
+            steps {
+                bat '''
+                @echo off
+                aws ecr get-login-password --region %AWS_REGION% | docker login --username AWS --password-stdin %ECR_REGISTRY%
+                '''
+            }
+        }
+
+        stage('Docker Tag') {
+            steps {
+                bat '''
+                docker tag %IMAGE_NAME%:%BUILD_NUMBER% %ECR_REGISTRY%/%ECR_REPOSITORY%:%BUILD_NUMBER%
+                '''
+            }
+        }
+
+        stage('Push Image to ECR') {
+            steps {
+                bat '''
+                docker push %ECR_REGISTRY%/%ECR_REPOSITORY%:%BUILD_NUMBER%
+                '''
+            }
+        }
     }
 
     post {
         success {
             echo 'ShopCart CI Pipeline Completed Successfully'
+            echo "Image pushed to ECR with tag ${env.BUILD_NUMBER}"
         }
 
         failure {
