@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: shopcart-service
+  namespace: shopcart-dev
+
+spec:
+  type: ClusterIP
+
+  selector:
+    app: shopcart
+
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
