@@ -32,7 +32,7 @@ pipeline {
 
         stage('Maven Build and Test') {
             steps {
-                bat 'mvn clean package'
+                bat 'mvn clean verify'
             }
             post {
                 always {
@@ -40,6 +40,7 @@ pipeline {
                 }
             }
         }
+
         stage('SonarQube Analysis and Quality Gate') {
     steps {
         withCredentials([
@@ -53,12 +54,14 @@ pipeline {
             mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar ^
             -Dsonar.projectKey=shopcart ^
             -Dsonar.host.url=http://127.0.0.1:9000 ^
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml ^
             -Dsonar.qualitygate.wait=true ^
             -Dsonar.qualitygate.timeout=300
             '''
         }
     }
 }
+
 
         stage('Verify Artifact') {
             steps {
