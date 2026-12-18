@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShopCart | Desk essentials</title>
+<style>
+*{box-sizing:border-box}
+body{font:17px/1.5 system-ui,sans-serif;color:#173c36;background:#f6f5ef;margin:0}
+main{width:min(92%,720px);margin:4vh auto}
+header,article,footer,section{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid #cad4cd;padding:16px 0;font-size:22px}
+small{font-size:13px;letter-spacing:1px}
+h1{font-size:clamp(30px,6vw,48px);letter-spacing:-.04em;margin:36px 0 20px}
+article,footer{padding:20px;border-radius:16px;margin:10px 0;background:white}
+article span{display:block;color:#53685e;font-size:15px}
+button{border:none;border-radius:50%;width:40px;height:40px;background:#d7f29d;font-size:22px;color:inherit;cursor:pointer}
+button:disabled{background:#eef0ec;color:#899a93;cursor:default}
+footer{color:white;background:#173c36;margin-top:20px}
+output{font-weight:700;font-size:24px}
+#message{color:#992f18}
+</style>
+</head>
+<body>
+<main>
+<header><strong>ShopCart</strong><small>DEMO / 1.0.0</small></header>
+<h1>Desk essentials</h1>
+<div id="products">Loading products…</div>
+<footer aria-live="polite"><span id="count">0 items</span><output id="total">₹0</output></footer>
+<p id="message" role="alert"></p>
+<small>Practice store · Refresh to reset your cart · No payments</small>
+</main>
+<script src="shop.js"></script>
+</body>
+</html>
