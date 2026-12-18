@@ -34,3 +34,6 @@ Expect UP, four products, then quantity 3 and totalInr 2597. Repeat the same car
 - Logs go to the console. Use a local or isolated development environment. The demo has no authentication.
 - Commit the source, pom.xml, README and .gitignore. Leave target/ out of Git.
 - Practice tasks include building a container, running tests in CI, and deploying with health checks. Infrastructure files are intentionally left for the learner.
+
+## CI Pipeline
+Automated builds and Docker image publishing using Jenkins and AWS ECR.
