@@ -81,6 +81,59 @@ pipeline {
             }
         }
 
+        stage('Trivy Security Scan') {
+    steps {
+        powershell '''
+            $ErrorActionPreference = "Stop"
+
+            $Image = "$($env:IMAGE_NAME):$($env:BUILD_NUMBER)"
+            $ScanDir = Join-Path $env:TEMP "trivy-$([guid]::NewGuid())"
+
+            New-Item -ItemType Directory -Path $ScanDir | Out-Null
+
+            try {
+                docker save -o "$ScanDir\\shopcart.tar" $Image
+
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Docker image export failed"
+                }
+
+                Write-Host "Scanning HIGH and CRITICAL vulnerabilities"
+
+                docker run --rm `
+                    -v "$($ScanDir):/scan:ro" `
+                    -v trivy-cache:/root/.cache/trivy `
+                    ghcr.io/aquasecurity/trivy:0.77.0 `
+                    image --input /scan/shopcart.tar `
+                    --scanners vuln `
+                    --severity HIGH,CRITICAL
+
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Trivy scan failed"
+                }
+
+                Write-Host "Checking critical vulnerabilities"
+
+                docker run --rm `
+                    -v "$($ScanDir):/scan:ro" `
+                    -v trivy-cache:/root/.cache/trivy `
+                    ghcr.io/aquasecurity/trivy:0.77.0 `
+                    image --input /scan/shopcart.tar `
+                    --scanners vuln `
+                    --severity CRITICAL `
+                    --exit-code 1
+
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Critical vulnerability detected or scan failed"
+                }
+            }
+            finally {
+                Remove-Item -LiteralPath $ScanDir -Recurse -Force
+            }
+        '''
+    }
+}
+
         stage('Verify AWS Access') {
             steps {
                 bat 'aws --version'
