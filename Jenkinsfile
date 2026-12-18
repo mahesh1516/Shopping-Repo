@@ -40,6 +40,25 @@ pipeline {
                 }
             }
         }
+        stage('SonarQube Analysis and Quality Gate') {
+    steps {
+        withCredentials([
+            string(
+                credentialsId: 'sonar-token',
+                variable: 'SONAR_TOKEN'
+            )
+        ]) {
+            bat '''
+            @echo off
+            mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar ^
+            -Dsonar.projectKey=shopcart ^
+            -Dsonar.host.url=http://127.0.0.1:9000 ^
+            -Dsonar.qualitygate.wait=true ^
+            -Dsonar.qualitygate.timeout=300
+            '''
+        }
+    }
+}
 
         stage('Verify Artifact') {
             steps {
