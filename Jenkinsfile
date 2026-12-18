@@ -33,6 +33,16 @@ pipeline {
                 bat 'java -version'
                 bat 'mvn -version'
                 bat 'docker version'
+                bat 'kubectl version --client'
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    $helm = Get-Command helm.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if (-not $helm) { throw 'Helm is missing from the Jenkins agent PATH. Install Helm 4 for this agent or update its PATH and restart the agent.' }
+                    Write-Host "Helm executable $($helm.Source)"
+                    $version = helm version --short
+                    if ($LASTEXITCODE -ne 0 -or $version -notlike 'v4.*') { throw 'Helm 4 is required' }
+                    Write-Host $version
+                '''
             }
         }
 
@@ -172,7 +182,7 @@ pipeline {
             }
         }
 
-        stage('Deploy and verify ShopCart on EKS') {
+        stage('Upgrade ShopCart with Helm') {
             when {
                 expression {
                     return env.SOURCE_BRANCH in ['origin/feature/jenkins-pipeline', 'feature/jenkins-pipeline', 'refs/remotes/origin/feature/jenkins-pipeline']
@@ -182,110 +192,61 @@ pipeline {
                 powershell '''
                     $ErrorActionPreference = 'Stop'
                     $ns = 'shopcart-dev'
+                    $release = 'shopcart-helm'
                     $cluster = 'shopcart-dev-eks'
-                    $repo = "$($env:ECR_REGISTRY)/$($env:ECR_REPOSITORY)"
-                    $tmp = Join-Path $env:TEMP ("shopcart-" + [guid]::NewGuid())
-                    New-Item -ItemType Directory -Path $tmp | Out-Null
-                    $env:KUBECONFIG = Join-Path $tmp 'config'
-                    $patchFile = Join-Path $tmp 'image.json'
-                    $utf8 = [System.Text.UTF8Encoding]::new($false)
-
-                    function Read-ShopCart {
-                        $raw = kubectl get deployment/shopcart -n $ns -o json '--request-timeout=20s'
-                        if ($LASTEXITCODE -ne 0) { throw 'Cannot read shopcart Deployment' }
-                        return ($raw -join ' ' | ConvertFrom-Json)
-                    }
-
-                    function Set-ShopCartImage($before, $image, $dryRun) {
-                        # Atomic checks prevent overwriting a concurrent change.
-                        $path = '/spec/template/spec/containers/0'
-                        $ops = @(
-                            @{op='test'; path='/metadata/uid'; value=$before.metadata.uid}
-                            @{op='test'; path='/metadata/generation'; value=$before.metadata.generation}
-                            @{op='test'; path="$path/name"; value='shopcart'}
-                            @{op='test'; path="$path/image"; value=$before.spec.template.spec.containers[0].image}
-                            @{op='replace'; path="$path/image"; value=$image}
-                        )
-                        [IO.File]::WriteAllText($patchFile, (ConvertTo-Json -InputObject $ops -Depth 6), $utf8)
-                        $raw = kubectl patch deployment/shopcart -n $ns '--type=json' --patch-file $patchFile "--dry-run=$dryRun" -o json '--request-timeout=30s'
-                        if ($LASTEXITCODE -ne 0) { throw "Patch failed ($dryRun). Inspect the live Deployment before retrying." }
-                        return ($raw -join ' ' | ConvertFrom-Json)
-                    }
-
-                    function Confirm-ShopCart($expected) {
-                        kubectl rollout status deployment/shopcart -n $ns '--timeout=240s'
-                        if ($LASTEXITCODE -ne 0) { throw 'Rollout did not complete' }
-                        $live = Read-ShopCart
-                        if ($live.metadata.uid -ne $expected.metadata.uid -or
-                            $live.metadata.generation -ne $expected.metadata.generation -or
-                            $live.spec.template.spec.containers[0].image -ne $expected.spec.template.spec.containers[0].image -or
-                            $live.status.observedGeneration -ne $live.metadata.generation -or
-                            $live.status.updatedReplicas -ne $live.spec.replicas -or
-                            $live.status.availableReplicas -ne $live.spec.replicas) {
-                            throw 'Deployment changed or replicas are unavailable'
-                        }
-                        Write-Host "Ready and available: $($live.status.availableReplicas) with $($live.spec.template.spec.containers[0].image)"
-                    }
-
+                    $chart = './charts/shopcart'
+                    $tempDir = Join-Path $env:TEMP ("helm-cd-" + [guid]::NewGuid())
+                    New-Item -ItemType Directory -Path $tempDir | Out-Null
+                    $env:KUBECONFIG = Join-Path $tempDir 'config'
                     try {
-                        Write-Host 'Checking the Jenkins AWS identity and EKS access'
                         $account = aws sts get-caller-identity --query Account --output text
-                        if ($LASTEXITCODE -ne 0 -or $account -ne $env:AWS_ACCOUNT_ID) { throw 'Unexpected AWS account' }
+                        if ($LASTEXITCODE -ne 0 -or $account -ne $env:AWS_ACCOUNT_ID) { throw 'AWS identity check failed' }
                         aws eks update-kubeconfig --name $cluster --region $env:AWS_REGION --kubeconfig $env:KUBECONFIG
-                        if ($LASTEXITCODE -ne 0) { throw 'Jenkins could not load the EKS cluster configuration' }
-                        foreach ($verb in @('get','patch','list','watch')) {
-                            kubectl auth can-i $verb deployments.apps -n $ns '--request-timeout=20s'
-                            if ($LASTEXITCODE -ne 0) { throw "Jenkins lacks $verb on deployments in $ns or cannot connect" }
-                        }
+                        if ($LASTEXITCODE -ne 0) { throw 'Failed to load the EKS configuration' }
                         $digest = aws ecr describe-images --region $env:AWS_REGION --repository-name $env:ECR_REPOSITORY --image-ids "imageTag=$env:BUILD_NUMBER" --query 'imageDetails[0].imageDigest' --output text
-                        if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Cannot resolve the published ECR tag' }
-                        $target = "$repo@$digest"
-                        $old = Read-ShopCart
-                        $container = $old.spec.template.spec.containers[0]
-                        if ($old.spec.paused -or $old.spec.replicas -lt 1 -or $container.name -ne 'shopcart' -or
-                            $container.readinessProbe.httpGet.path -ne '/actuator/health/readiness') {
-                            throw 'Expected an active ShopCart Deployment with its HTTP readiness probe'
+                        if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Cannot resolve ECR digest' }
+                        $image = "$($env:ECR_REGISTRY)/$($env:ECR_REPOSITORY)@$digest"
+                        $state = helm status $release -n $ns -o json
+                        if ($LASTEXITCODE -ne 0) { throw 'Jenkins cannot read the existing shopcart-helm release. Check context and permissions.' }
+                        $previous = ($state -join ' ' | ConvertFrom-Json)
+                        if ($previous.info.status -ne 'deployed') { throw 'Resolve the existing Helm release status before upgrading' }
+                        Write-Host "Starting from revision $($previous.version). Deploying $image"
+                        $options = @('-n', $ns, '-f', "$chart/values-dev.yaml", '--set-string', "image=$image")
+                        helm lint $chart --strict @options
+                        if ($LASTEXITCODE -ne 0) { throw 'Helm lint failed' }
+                        # Only upgrade this existing dev release. Never adopt the original shopcart resources.
+                        helm upgrade $release $chart @options --reset-values '--dry-run=server' --hide-secret | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw 'Helm server dry run failed' }
+                        helm upgrade $release $chart @options --reset-values '--wait=watcher' '--timeout=5m' --rollback-on-failure
+                        if ($LASTEXITCODE -ne 0) {
+                            helm history $release -n $ns --max 5
+                            throw 'Helm upgrade failed. Check history and verify the rollback result.'
                         }
-                        Confirm-ShopCart $old
-                        Write-Host "Build $env:BUILD_NUMBER deploying $target"
-                        if ($container.image -ne $target) {
-                            $null = Set-ShopCartImage $old $target 'server'
-                            $new = Set-ShopCartImage $old $target 'none'
-                            try {
-                                Confirm-ShopCart $new
-                            } catch {
-                                $reason = $_.Exception.Message
-                                Write-Warning "Release failed ($reason). Checking whether rollback is safe."
-                                $live = Read-ShopCart
-                                if ($live.metadata.uid -ne $old.metadata.uid -or $live.metadata.generation -ne $new.metadata.generation -or
-                                    $live.spec.template.spec.containers[0].image -ne $target) {
-                                    throw 'Live Deployment changed. Rollback skipped to protect the newer change.'
-                                }
-                                $restored = Set-ShopCartImage $live $container.image 'none'
-                                Confirm-ShopCart $restored
-                                throw "Release failed. Previous image restored and verified. $reason"
-                            }
-                        } else {
-                            Write-Host 'This digest is already running and ready.'
+                        kubectl rollout status "deployment/$release" -n $ns '--timeout=90s'
+                        if ($LASTEXITCODE -ne 0) { throw 'Post-upgrade rollout verification failed. Inspect the release.' }
+                        $raw = kubectl get "deployment/$release" -n $ns -o json
+                        if ($LASTEXITCODE -ne 0) { throw 'Unable to verify live Deployment' }
+                        $deployment = ($raw -join ' ' | ConvertFrom-Json)
+                        $app = @($deployment.spec.template.spec.containers | Where-Object { $_.name -eq 'shopcart' })
+                        if ($app.Count -ne 1 -or $app[0].image -ne $image -or $deployment.spec.replicas -lt 1 -or
+                            $deployment.status.availableReplicas -ne $deployment.spec.replicas) {
+                            throw 'Post-upgrade image or availability check failed. Inspect the release.'
                         }
+                        Write-Host "Verified $release in $ns running $image"
                     } finally {
-                        Remove-Item -LiteralPath $tmp -Recurse -Force
+                        Remove-Item -LiteralPath $tempDir -Recurse -Force
                     }
                 '''
             }
         }
-
     }
 
     post {
         success {
-            echo "Published ShopCart build ${env.BUILD_NUMBER}. EKS deployment is limited to feature/jenkins-pipeline."
+            echo "Published build ${env.BUILD_NUMBER}. Only feature/jenkins-pipeline upgrades shopcart-helm."
         }
         failure {
-            echo 'Pipeline failed. Check the failed stage and verify the live image before retrying.'
-        }
-        always {
-            echo 'ShopCart pipeline finished.'
+            echo 'Check the failed stage and Helm history before retrying.'
         }
     }
 }
